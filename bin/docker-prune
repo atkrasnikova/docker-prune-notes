@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "${script_dir}/.." && pwd)"
+
+# shellcheck source=../lib/docker_cleanup.sh
+source "${repo_root}/lib/docker_cleanup.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: docker-prune [--config PATH] [--dry-run] [--yes]
+
+Remove dangling Docker images and stopped containers after confirmation.
+
+Options:
+  --config PATH  Read settings from PATH (default: config/prune.yml)
+  --dry-run      List candidates without removing them
+  --yes          Skip the interactive confirmation prompt
+  -h, --help     Show this help
+USAGE
+}
+
+config_file="${repo_root}/config/prune.yml"
+assume_yes=0
+dry_run=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --config)
+      if [[ $# -lt 2 ]]; then
+        printf 'missing value for --config\n' >&2
+        exit 2
+      fi
+      config_file="$2"
+      shift 2
+      ;;
+    --yes|-y)
+      assume_yes=1
+      shift
+      ;;
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ ! -f "$config_file" ]]; then
+  printf 'config not found: %s\n' "$config_file" >&2
+  exit 2
+fi
+
+load_config "$config_file"
+
+container_ids="$(list_stopped_containers)"
+image_ids="$(list_dangling_images)"
+
+container_ids="$(select_ids "$container_ids")"
+image_ids="$(select_ids "$image_ids")"
+
+container_count="$(count_lines "$container_ids")"
+image_count="$(count_lines "$image_ids")"
+
+printf 'stopped containers: %s\n' "$container_count"
+printf 'dangling images: %s\n' "$image_count"
+
+if [[ "$dry_run" -eq 1 ]]; then
+  print_ids "container" "$container_ids"
+  print_ids "image" "$image_ids"
+  exit 0
+fi
+
+if [[ "$container_count" -eq 0 && "$image_count" -eq 0 ]]; then
+  printf 'nothing to remove\n'
+  exit 0
+fi
+
+if [[ "$assume_yes" -ne 1 && "$CONFIG_CONFIRM" != "false" ]]; then
+  printf 'Remove these resources? [y/N] '
+  read -r answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *)
+      printf 'aborted\n'
+      exit 1
+      ;;
+  esac
+fi
+
+remove_containers "$container_ids"
+remove_images "$image_ids"
+printf 'cleanup complete\n'
